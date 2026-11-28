@@ -22,19 +22,41 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rayhana-bot")
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-GROK_API_KEY = os.environ["GROK_API_KEY"]
-CHANNEL_ID = os.environ["CHANNEL_ID"]
+
+def required_setting(*names: str) -> str:
+    for name in names:
+        value = os.getenv(name, "").strip()
+        if value:
+            return value
+    raise RuntimeError(f"Missing required Railway variable: {' or '.join(names)}")
+
+
+BOT_TOKEN = required_setting("TELEGRAM_BOT_TOKEN")
+CHANNEL_ID = required_setting("CHANNEL_ID")
+AI_PROVIDER = os.getenv("AI_PROVIDER", "xai").strip().lower()
+AI_API_KEY = required_setting("AI_API_KEY", "GROQ_API_KEY", "GROK_API_KEY")
+
+provider_defaults = {
+    "xai": {
+        "base_url": "https://api.x.ai/v1/chat/completions",
+        "model": "grok-3-mini",
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "llama-3.3-70b-versatile",
+    },
+}
+if AI_PROVIDER not in provider_defaults:
+    raise RuntimeError("AI_PROVIDER must be either 'xai' or 'groq'")
+
+AI_BASE_URL = os.getenv("AI_BASE_URL", provider_defaults[AI_PROVIDER]["base_url"]).strip()
+AI_MODEL = os.getenv("AI_MODEL", provider_defaults[AI_PROVIDER]["model"]).strip()
 CHANNEL_USERNAME = CHANNEL_ID if CHANNEL_ID.startswith("@") else f"@{CHANNEL_ID}"
 CHANNEL_NAME = "قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ"
 CHANNEL_URL = f"https://t.me/{CHANNEL_ID.lstrip('@')}"
-GROK_MODEL = "grok-3-mini"
 DATA_FILE = Path("/data/posts.json") if Path("/data").is_dir() else Path("./data/posts.json")
 TIMEZONE = ZoneInfo("Africa/Algiers")
-POST_TIMES = tuple(
-    time(hour=hour, minute=0, tzinfo=TIMEZONE)
-    for hour in (9, 13, 17, 21)
-)
+POST_TIMES = tuple(time(hour=hour, minute=0, tzinfo=TIMEZONE) for hour in (9, 13, 17, 21))
 
 SYSTEM_PROMPT = """أنت كاتب محتوى عربي توعوي مسؤول لقناة تيليجرام اسمها قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ.
 اكتب منشورًا أصليًا كل مرة عن الصحة الزوجية، التواصل بين الزوجين، النظافة، أو التوعية الجنسية الطبية داخل الزواج.
@@ -60,19 +82,24 @@ TOPICS = (
 
 
 def channel_footer() -> str:
-    return f'\n\n<a href="{html.escape(CHANNEL_URL, quote=True)}">{html.escape(CHANNEL_NAME)}</a>'
+    safe_name = html.escape(CHANNEL_NAME)
+    safe_url = html.escape(CHANNEL_URL, quote=True)
+    return f'\n\n<a href="{safe_url}">{safe_name}</a>'
 
 
 def save_post(body: str, message_id: int) -> None:
     DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
     posts: list[dict[str, Any]] = []
     if DATA_FILE.exists():
-        posts = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        try:
+            stored_posts = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+            if isinstance(stored_posts, list):
+                posts = stored_posts
+        except json.JSONDecodeError:
+            logger.warning("Ignoring invalid posts data file")
     posts.append({"body": body, "message_id": message_id})
     temporary_file = DATA_FILE.with_suffix(".tmp")
-    temporary_file.write_text(
-        json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    temporary_file.write_text(json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary_file.replace(DATA_FILE)
 
 
@@ -80,47 +107,40 @@ async def generate_post() -> str:
     topic = random.choice(TOPICS)
     async with httpx.AsyncClient(timeout=60) as client:
         response = await client.post(
-            "https://api.x.ai/v1/chat/completions",
+            AI_BASE_URL,
             headers={
-                "Authorization": f"Bearer {GROK_API_KEY}",
+                "Authorization": f"Bearer {AI_API_KEY}",
                 "Content-Type": "application/json",
             },
             json={
-                "model": GROK_MODEL,
+                "model": AI_MODEL,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": f"اكتب منشور اليوم عن هذا المحور: {topic}",
-                    },
+                    {"role": "user", "content": f"اكتب منشور اليوم عن هذا المحور: {topic}"},
                 ],
             },
         )
-        if not response.is_success:
-            logger.error(
-                "Grok API returned HTTP %s: %s",
-                response.status_code,
-                response.text[:1000],
-            )
-            response.raise_for_status()
 
-        payload: dict[str, Any] = response.json()
-        choices = payload.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ValueError("Grok response did not contain choices")
+    if not response.is_success:
+        logger.error(
+            "%s API returned HTTP %s: %s",
+            AI_PROVIDER,
+            response.status_code,
+            response.text[:1000],
+        )
+        response.raise_for_status()
 
-        message = choices[0].get("message")
-        if not isinstance(message, dict):
-            raise ValueError("Grok response did not contain a message")
-
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise ValueError("Grok response did not contain text content")
-        body = content.strip()
-
-    if not body:
-        raise ValueError("Grok returned an empty post")
-    return body
+    payload: dict[str, Any] = response.json()
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError(f"{AI_PROVIDER} response did not contain choices")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ValueError(f"{AI_PROVIDER} response did not contain a message")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError(f"{AI_PROVIDER} response did not contain text content")
+    return content.strip()
 
 
 async def publish_post(bot: Bot) -> None:
@@ -144,12 +164,11 @@ async def scheduled_publish_post(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message:
-        await update.message.reply_text(
-            "البوت يخدم وينشر أربعة منشورات يوميًا في القناة."
-        )
+        await update.message.reply_text("البوت يخدم وينشر أربعة منشورات يوميًا في القناة.")
 
 
 async def on_startup(application: Application) -> None:
+    logger.info("Using %s with model %s", AI_PROVIDER, AI_MODEL)
     await publish_post(application.bot)
 
 
@@ -171,3 +190,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    
