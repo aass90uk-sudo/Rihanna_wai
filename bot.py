@@ -23,20 +23,17 @@ logging.basicConfig(
 logger = logging.getLogger("rayhana-bot")
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHANNEL_USERNAME = os.getenv("TELEGRAM_CHANNEL", "@Athar_Dz_Islamicc")
-CHANNEL_URL = os.getenv("TELEGRAM_CHANNEL_URL", "https://t.me/Athar_Dz_Islamicc")
-CHANNEL_NAME = "قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ"
 GROK_API_KEY = os.environ["GROK_API_KEY"]
-GROK_MODEL = os.getenv("GROK_MODEL", "grok-3-mini")
-DATA_FILE = Path(os.getenv("DATA_DIR", "./data")) / "posts.json"
-TIMEZONE = ZoneInfo(os.getenv("BOT_TIMEZONE", "Africa/Algiers"))
+CHANNEL_ID = os.environ["CHANNEL_ID"]
+CHANNEL_USERNAME = CHANNEL_ID if CHANNEL_ID.startswith("@") else f"@{CHANNEL_ID}"
+CHANNEL_NAME = "قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ"
+CHANNEL_URL = f"https://t.me/{CHANNEL_ID.lstrip('@')}"
+GROK_MODEL = "grok-3-mini"
+DATA_FILE = Path("/data/posts.json") if Path("/data").is_dir() else Path("./data/posts.json")
+TIMEZONE = ZoneInfo("Africa/Algiers")
 POST_TIMES = tuple(
-    time(
-        hour=int(value.strip().split(":")[0]),
-        minute=int(value.strip().split(":")[1]),
-        tzinfo=TIMEZONE,
-    )
-    for value in os.getenv("POST_TIMES", "09:00,13:00,17:00,21:00").split(",")
+    time(hour=hour, minute=0, tzinfo=TIMEZONE)
+    for hour in (9, 13, 17, 21)
 )
 
 SYSTEM_PROMPT = """أنت كاتب محتوى عربي توعوي مسؤول لقناة تيليجرام اسمها قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ.
