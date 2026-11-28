@@ -87,7 +87,6 @@ async def generate_post() -> str:
             },
             json={
                 "model": GROK_MODEL,
-                "temperature": 0.85,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {
@@ -97,9 +96,27 @@ async def generate_post() -> str:
                 ],
             },
         )
-        response.raise_for_status()
+        if not response.is_success:
+            logger.error(
+                "Grok API returned HTTP %s: %s",
+                response.status_code,
+                response.text[:1000],
+            )
+            response.raise_for_status()
+
         payload: dict[str, Any] = response.json()
-        body = str(payload["choices"][0]["message"]["content"]).strip()
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("Grok response did not contain choices")
+
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ValueError("Grok response did not contain a message")
+
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise ValueError("Grok response did not contain text content")
+        body = content.strip()
 
     if not body:
         raise ValueError("Grok returned an empty post")
