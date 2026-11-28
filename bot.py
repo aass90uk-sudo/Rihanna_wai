@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import Bot, Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -106,10 +106,10 @@ async def generate_post() -> str:
     return body
 
 
-async def publish_post(context: ContextTypes.DEFAULT_TYPE) -> None:
+async def publish_post(bot: Bot) -> None:
     try:
         body = await generate_post()
-        message = await context.bot.send_message(
+        message = await bot.send_message(
             chat_id=CHANNEL_USERNAME,
             text=html.escape(body) + channel_footer(),
             parse_mode=ParseMode.HTML,
@@ -118,25 +118,11 @@ async def publish_post(context: ContextTypes.DEFAULT_TYPE) -> None:
         save_post(body, message.message_id)
         logger.info("Published Telegram message %s", message.message_id)
     except Exception:
-        logger.exception("Scheduled publication failed")
+        logger.exception("Publication failed")
 
 
-async def publish_schedule(application: Application) -> None:
-    schedule = "\n".join(
-        f"{index}. {post_time.strftime('%H:%M')} بتوقيت الجزائر"
-        for index, post_time in enumerate(POST_TIMES, start=1)
-    )
-    await application.bot.send_message(
-        chat_id=CHANNEL_USERNAME,
-        text=(
-            "جدول منشورات اليوم\n\n"
-            f"{schedule}\n\n"
-            "سيتم نشر أول منشور تجريبي بعد خمس دقائق للتأكد من أن التوليد يعمل بشكل صحيح."
-            + channel_footer()
-        ),
-        parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
+async def scheduled_publish_post(context: ContextTypes.DEFAULT_TYPE) -> None:
+    await publish_post(context.bot)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -147,12 +133,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_startup(application: Application) -> None:
-    await publish_schedule(application)
-    application.job_queue.run_once(
-        publish_post,
-        when=300,
-        name="startup-test-post",
-    )
+    await publish_post(application.bot)
 
 
 def main() -> None:
@@ -160,12 +141,12 @@ def main() -> None:
     application.add_handler(CommandHandler("start", start))
     for post_time in POST_TIMES:
         application.job_queue.run_daily(
-            publish_post,
+            scheduled_publish_post,
             time=post_time,
             name=f"post-{post_time.hour:02d}-{post_time.minute:02d}",
         )
     logger.info(
-        "Bot scheduled for %s and startup test in five minutes",
+        "Bot scheduled for %s; startup post is published immediately",
         ", ".join(value.strftime("%H:%M") for value in POST_TIMES),
     )
     application.run_polling(allowed_updates=Update.ALL_TYPES)
