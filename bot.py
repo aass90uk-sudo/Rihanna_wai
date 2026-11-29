@@ -1,4 +1,3 @@
-
 import html
 import json
 import logging
@@ -6,67 +5,72 @@ import os
 import random
 from datetime import time
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from groq import AsyncGroq
-from telegram import Bot, Update
+from groq import Groq
+
+from telegram import Update
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+)
 
 load_dotenv()
 
-logging.basicConfig(
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger("rayhana-bot")
+# =========================
+# إعدادات البوت
+# =========================
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+CHANNEL_ID = os.getenv("CHANNEL_ID")
 
-if not BOT_TOKEN:
-    raise ValueError("المتغير TELEGRAM_BOT_TOKEN غير موجود")
-if not GROQ_API_KEY:
-    raise ValueError("المتغير GROQ_API_KEY غير موجود")
-if not CHANNEL_ID:
-    raise ValueError("المتغير CHANNEL_ID غير موجود")
-
-CHANNEL_USERNAME = (
-    CHANNEL_ID if CHANNEL_ID.startswith("@") else f"@{CHANNEL_ID}"
-)
 CHANNEL_NAME = "قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ"
-CHANNEL_URL = f"https://t.me/{CHANNEL_ID.lstrip('@')}"
+CHANNEL_URL = "https://t.me/Athar_Dz_Islamic"
 
-MODELS_TO_USE = [
+GROQ_MODELS = [
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
 ]
 
-client = AsyncGroq(api_key=GROQ_API_KEY)
-
-DATA_FILE = (
-    Path("/data/posts.json")
-    if Path("/data").is_dir()
-    else Path("./data/posts.json")
-)
-
 TIMEZONE = ZoneInfo("Africa/Algiers")
 
-POST_TIMES = tuple(
-    time(hour=hour, minute=0, tzinfo=TIMEZONE)
-    for hour in (9, 13, 17, 21)
+# مجلد البيانات الدائم في Railway
+DATA_DIR = Path("/data") if Path("/data").exists() else Path("./data")
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+POSTS_FILE = DATA_DIR / "posts.json"
+SPECIAL_POST_MARKER = DATA_DIR / "om_durra_once.json"
+
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
 )
+
+logger = logging.getLogger(__name__)
+
+groq_client = Groq(api_key=GROQ_API_KEY)
+
+
+# =========================
+# SYSTEM_PROMPT (كما هو)
+# =========================
 
 SYSTEM_PROMPT = """أنت كاتب محتوى عربي توعوي مسؤول لقناة تيليجرام اسمها قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ.
 اكتب منشورًا أصليًا كل مرة عن الصحة الزوجية، التواصل بين الزوجين، النظافة، أو التوعية الجنسية الطبية داخل الزواج.
 المحتوى للبالغين المتزوجين، تثقيفي ومحترم. يمكنك شرح أعضاء الجسم التناسلية بأسمائها الطبية مثل المهبل والذَّكر والفرج عند الحاجة التعليمية، من دون ابتذال أو وصف إباحي أو إثارة.
 لا تنسخ أي منشور معروف ولا تدّع تشخيصًا أو علاجًا. قدم نصائح عامة، ونبّه إلى مراجعة طبيب عند الألم المستمر أو الأعراض المقلقة.
-اكتب بلهجة عربية مغاربية خفيفة ومفهومة، قريبة من أسلوب المنشورات التوعوية في فيسبوك: جمل مباشرة، نبرة دافئة، وعبارات مثل «يا ساتر» و«احفظي عندك» عند ملاءمتها، من دون مبالغة.
+اكتب بلهجة عربية مغاربية خفيفة ومفهومة، قريبة من أسلوب المنشورات التوعوية في فيسبوك: جمل مباشرة، نبرة دافئة، وعبارات مثل «احفظي عندك» عند ملاءمتها، من دون مبالغة.
 اجعل النص بين 160 و280 كلمة، مقسمًا إلى فقرات قصيرة، مع عنوان جذاب في السطر الأول.
-لا تضف رابط القناة أو هاشتاغات أو مقدمة مثل «إليك منشورًا»."""
+لا تضف رابط القناة أو هاشتاغات أو مقدمة مثل «إليك منشورًا، ولاتضعي رموز أو نجوم على العناوين»."""
+
+
+# =========================
+# TOPICS (كما هي)
+# =========================
 
 TOPICS = (
     "التواصل والموافقة والحدود داخل الزواج",
@@ -83,52 +87,85 @@ TOPICS = (
 )
 
 
-def channel_footer() -> str:
-    return (
-        f'\n\n<a href="{html.escape(CHANNEL_URL, quote=True)}">'
-        f'{html.escape(CHANNEL_NAME)}</a>'
-    )
+# =========================
+# منشور أم دُرّة شريشي
+# =========================
+
+SPECIAL_POST = """🌷 ناس يخلّيو أثر طيّب، حتى من غير ما نعرفوهم…
+
+كاين ناس ما جمعتنا بيهم لا معرفة شخصية، لا لقاء، بصح من خلال كلامهم وأعمالهم نحسّو بلي مازال الخير حاضر، ومازال كاين اللي يخدم بنيّة النفع، ويحاول يخفّف على الناس ويفتح لهم باب فهم ووعي.
+
+ومن بين هاذ الناس، المستشارة الأسرية والتربوية الجزائرية أم دُرّة شريشي، اللي تقدّم أعمالًا في مجال الإرشاد الأسري، والإصلاح بين الزوجين، وتربية الأطفال والمراهقين، والتوجيه التربوي.
+
+والحقيقة، كي نشوفو إنسان يسخّر علمه ووقته باش يعاون العائلات، ويقرّب وجهات النظر، ويهتم بتربية الصغار وفهم احتياجاتهم، ما يسعنا غير نقدّرو هاذ الجهد وندعيو له بالخير.
+
+لأن الأسرة ماشي مجرد بيت وجدران… الأسرة أرواح، ومشاعر، وأطفال يحتاجو الاحتواء، وقلوب تحتاج كلمة تفهمها قبل ما تحكم عليها. وأحيانًا نصيحة صادقة، ولا كلمة في وقتها، تقدر تبدّل نظرة إنسان لحياته كاملة.
+
+ربي يبارك في كل عمل فيه نفع للناس، ويجعل ما تقدّمه سببًا في إصلاح ذات البين، وراحة القلوب، واستقرار الأسر، وتربية جيل واعي وطيب. ويكتب لها أجر كل كلمة نافعة، وكل قلب استفاد، وكل بيت رجع فيه الهدوء والمودة. 🤍
+
+ومن باب التعريف بأعمالها، نخلّيو لكم بعض الروابط لمن حاب يتعرّف على محتواها ويستفيد منه:
+
+🎥 <a href="https://www.youtube.com/channel/UC3IMsMJ4GdU2uBZyDeDmkgw">قناتها التعليمية على يوتيوب</a>
+
+🌿 <a href="https://www.irtiqaa-kids.com/ar">صفحتها التعريفية بأكاديمية ارتقاء</a>
+
+كل التقدير لكل إنسان جعل علمه منفعة، ومن عمله رسالة، ومن أثره خيرًا يبقى.
+
+🌷 ريحانة المغرب الأوسط | وعيٌ ونبضٌ وأثرٌ طيب."""
 
 
-def save_post(body: str, message_id: int) -> None:
-    DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+# =========================
+# حفظ المنشورات
+# =========================
 
-    posts: list[dict[str, Any]] = []
+def load_posts():
+    if not POSTS_FILE.exists():
+        return []
 
-    if DATA_FILE.exists():
-        try:
-            loaded_posts = json.loads(
-                DATA_FILE.read_text(encoding="utf-8")
-            )
-            if isinstance(loaded_posts, list):
-                posts = loaded_posts
-        except Exception as error:
-            logger.warning("تعذر قراءة سجل المنشورات: %s", error)
-
-    posts.append(
-        {
-            "body": body,
-            "message_id": message_id,
-        }
-    )
-
-    temporary_file = DATA_FILE.with_suffix(".tmp")
-    temporary_file.write_text(
-        json.dumps(posts, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    temporary_file.replace(DATA_FILE)
+    try:
+        with open(POSTS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        logger.exception("تعذر قراءة ملف المنشورات")
+        return []
 
 
-async def generate_post() -> str:
+def save_post(text, message_id=None):
+    posts = load_posts()
+
+    posts.append({
+        "text": text,
+        "message_id": message_id,
+    })
+
+    try:
+        with open(POSTS_FILE, "w", encoding="utf-8") as f:
+            json.dump(posts, f, ensure_ascii=False, indent=2)
+    except Exception:
+        logger.exception("تعذر حفظ المنشور")
+
+
+# =========================
+# توليد المنشور اليومي
+# =========================
+
+def generate_post():
     topic = random.choice(TOPICS)
+
+    user_prompt = (
+        f"اكتب منشورًا توعويًا جديدًا عن الموضوع التالي:\n"
+        f"{topic}\n\n"
+        "التزم بالتعليمات المحددة في النظام."
+    )
+
     last_error = None
 
-    for model_name in MODELS_TO_USE:
+    for model in GROQ_MODELS:
         try:
-            logger.info("Generating post using model: %s", model_name)
+            logger.info("محاولة توليد المنشور باستخدام %s", model)
 
-            completion = await client.chat.completions.create(
+            response = groq_client.chat.completions.create(
+                model=model,
                 messages=[
                     {
                         "role": "system",
@@ -136,120 +173,183 @@ async def generate_post() -> str:
                     },
                     {
                         "role": "user",
-                        "content": f"اكتب منشور اليوم عن هذا المحور: {topic}",
+                        "content": user_prompt,
                     },
                 ],
-                model=model_name,
-                temperature=0.9,
+                temperature=0.8,
             )
 
-            if not completion.choices:
-                raise ValueError("لم يعُد النموذج أي نص")
+            content = response.choices[0].message.content
 
-            content = completion.choices[0].message.content
+            if content and content.strip():
+                logger.info("نجح توليد المنشور باستخدام %s", model)
+                return content.strip()
 
-            if not content:
-                raise ValueError("النص الناتج فارغ")
+        except Exception as e:
+            last_error = e
+            logger.exception("فشل النموذج %s", model)
 
-            body = content.strip()
-
-            if not body:
-                raise ValueError("النص الناتج فارغ")
-
-            logger.info(
-                "Post generated successfully using %s",
-                model_name,
-            )
-            return body
-
-        except Exception as error:
-            last_error = error
-            logger.error(
-                "تعذر استخدام النموذج %s: %s",
-                model_name,
-                str(error)[:500],
-            )
-
-    raise RuntimeError(
-        f"فشلت جميع نماذج Groq: {last_error}"
-)
+    raise RuntimeError(f"فشل توليد المنشور: {last_error}")
 
 
-async def publish_post(bot: Bot) -> None:
+# =========================
+# نشر المنشورات
+# =========================
+
+async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
     try:
-        body = await generate_post()
+        post_text = generate_post()
 
-        message = await bot.send_message(
-            chat_id=CHANNEL_USERNAME,
-            text=html.escape(body) + channel_footer(),
+        footer = (
+            f"\n\n"
+            f"🌷 <a href=\"{CHANNEL_URL}\">{CHANNEL_NAME}</a>"
+        )
+
+        formatted_post = html.escape(post_text)
+
+        # المنشور من النموذج نص عادي؛ نحافظ على تنسيق الفقرات
+        formatted_post = formatted_post.replace("\n", "\n")
+
+        final_text = formatted_post + footer
+
+        message = await context.bot.send_message(
+            chat_id=CHANNEL_ID,
+            text=final_text,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
         )
 
-        save_post(body, message.message_id)
+        save_post(post_text, message.message_id)
 
-        logger.info(
-            "Published Telegram message successfully: %s",
-            message.message_id,
-        )
+        logger.info("تم نشر المنشور اليومي بنجاح")
 
     except Exception:
-        logger.exception("Publication failed")
+        logger.exception("حدث خطأ أثناء نشر المنشور اليومي")
 
 
-async def scheduled_publish_post(
-    context: ContextTypes.DEFAULT_TYPE,
-) -> None:
-    await publish_post(context.bot)
+# =========================
+# المنشور الخاص لمرة واحدة
+# =========================
 
+async def publish_special_post_once(application: Application):
+    """
+    منشور أم دُرّة شريشي:
+    - نص فقط
+    - مرة واحدة
+    - لا يتكرر عند إعادة التشغيل
+    """
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-) -> None:
-    if update.message:
-        await update.message.reply_text(
-            "البوت يخدم وينشر أربعة منشورات يوميًا في القناة."
+    if SPECIAL_POST_MARKER.exists():
+        logger.info("منشور التكريم سبق نشره، لن يتم تكراره")
+        return
+
+    # تسجيل العلامة قبل الإرسال لمنع التكرار
+    # حتى لو أعيد تشغيل البوت أثناء عملية الإرسال
+    try:
+        with open(SPECIAL_POST_MARKER, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "published_once": True,
+                    "post": "أم دُرّة شريشي",
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
+    except Exception:
+        logger.exception("تعذر حفظ علامة المنشور الخاص")
+        return
+
+    try:
+        message = await application.bot.send_message(
+            chat_id=CHANNEL_ID,
+            text=SPECIAL_POST,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+
+        save_post(SPECIAL_POST, message.message_id)
+
+        logger.info("تم نشر منشور أم دُرّة شريشي مرة واحدة")
+
+    except Exception:
+        logger.exception(
+            "تعذر إرسال المنشور الخاص؛ لن تتم إعادة المحاولة تلقائيًا "
+            "لضمان عدم تكراره"
         )
 
 
-async def on_startup(application: Application) -> None:
-    logger.info("Bot started. Publishing initial post...")
-    await publish_post(application.bot)
+# =========================
+# أمر /start
+# =========================
+
+async def start_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    await update.message.reply_text(
+        "🌷 بوت ريحانة المغرب الأوسط يعمل بنجاح."
+    )
 
 
-def main() -> None:
+# =========================
+# عند تشغيل البوت
+# =========================
+
+async def on_startup(application: Application):
+    logger.info("بدأ تشغيل البوت")
+
+    # نشر منشور التكريم فقط عند التشغيل
+    # ولن ينشر منشور ذكاء اصطناعي فوري
+    await publish_special_post_once(application)
+
+    logger.info(
+        "تم إعداد النشر اليومي بتوقيت الجزائر: "
+        "09:00، 13:00، 17:00، 21:00"
+    )
+
+
+# =========================
+# إعداد مواعيد النشر
+# =========================
+
+def main():
+    if not TELEGRAM_BOT_TOKEN:
+        raise ValueError("TELEGRAM_BOT_TOKEN غير موجود")
+
+    if not GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY غير موجود")
+
+    if not CHANNEL_ID:
+        raise ValueError("CHANNEL_ID غير موجود")
+
     application = (
         Application.builder()
-        .token(BOT_TOKEN)
+        .token(TELEGRAM_BOT_TOKEN)
         .post_init(on_startup)
         .build()
     )
 
-    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("start", start_command))
 
-    for post_time in POST_TIMES:
+    # النشر اليومي بتوقيت الجزائر
+    scheduled_times = [
+        time(hour=9, minute=0, tzinfo=TIMEZONE),
+        time(hour=13, minute=0, tzinfo=TIMEZONE),
+        time(hour=17, minute=0, tzinfo=TIMEZONE),
+        time(hour=21, minute=0, tzinfo=TIMEZONE),
+    ]
+
+    for scheduled_time in scheduled_times:
         application.job_queue.run_daily(
-            scheduled_publish_post,
-            time=post_time,
-            name=f"post-{post_time.hour:02d}-{post_time.minute:02d}",
+            publish_daily_post,
+            time=scheduled_time,
+            name=f"daily_post_{scheduled_time.hour}",
         )
 
-    logger.info(
-        "Bot scheduled for Algeria timezone: %s",
-        ", ".join(
-            value.strftime("%H:%M")
-            for value in POST_TIMES
-        ),
-    )
+    logger.info("البوت جاهز")
 
-    logger.info(
-        "An initial post will be published at startup."
-    )
-
-    application.run_polling(
-        allowed_updates=Update.ALL_TYPES,
-    )
+    application.run_polling()
 
 
 if __name__ == "__main__":
