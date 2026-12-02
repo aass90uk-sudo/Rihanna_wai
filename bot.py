@@ -19,6 +19,7 @@ from telegram import (
     ReplyKeyboardMarkup,
 )
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -38,7 +39,6 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 CHANNEL_ID = os.getenv("CHANNEL_ID")
 
-# رقم حسابك المسموح له بالنشر اليدوي
 ADMIN_ID = 6856665810
 
 CHANNEL_NAME = "قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ"
@@ -120,7 +120,6 @@ def load_posts():
 
 def save_post(text, message_id=None):
     posts = load_posts()
-
     posts.append({
         "text": text,
         "message_id": message_id,
@@ -192,14 +191,8 @@ def generate_post():
             response = groq_client.chat.completions.create(
                 model=model,
                 messages=[
-                    {
-                        "role": "system",
-                        "content": SYSTEM_PROMPT,
-                    },
-                    {
-                        "role": "user",
-                        "content": user_prompt,
-                    },
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.8,
             )
@@ -207,10 +200,7 @@ def generate_post():
             content = response.choices[0].message.content
 
             if is_invalid_ai_response(content):
-                logger.warning(
-                    "تم رفض رد النموذج لأنه اعتذار أو نص غير صالح: %s",
-                    model,
-                )
+                logger.warning("رد غير صالح من النموذج %s", model)
                 errors.append(f"{model}: رد غير صالح")
                 continue
 
@@ -222,13 +212,12 @@ def generate_post():
             logger.exception("فشل النموذج %s", model)
 
     raise RuntimeError(
-        "فشل توليد منشور صالح باستخدام جميع النماذج: "
-        + " | ".join(errors)
+        "فشل توليد منشور صالح: " + " | ".join(errors)
     )
 
 
 # =========================
-# نشر المنشورات التلقائية
+# النشر التلقائي
 # =========================
 
 async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
@@ -242,8 +231,7 @@ async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
             f"🌷 <a href=\"{CHANNEL_URL}\">{CHANNEL_NAME}</a>"
         )
 
-        formatted_post = html.escape(post_text)
-        final_text = formatted_post + footer
+        final_text = html.escape(post_text) + footer
 
         message = await context.bot.send_message(
             chat_id=CHANNEL_ID,
@@ -253,18 +241,14 @@ async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
         )
 
         save_post(post_text, message.message_id)
-
         logger.info("تم نشر المنشور اليومي بنجاح")
 
     except Exception:
-        logger.exception(
-            "تعذر إنشاء أو نشر المنشور التلقائي. "
-            "لن يتم نشر رسالة الخطأ في القناة."
-        )
+        logger.exception("تعذر إنشاء أو نشر المنشور التلقائي")
 
 
 # =========================
-# لوحة التحكم الخاصة بك
+# لوحة التحكم
 # =========================
 
 def is_admin(update: Update):
@@ -274,18 +258,13 @@ def is_admin(update: Update):
 
 def main_keyboard():
     return ReplyKeyboardMarkup(
-        [
-            ["📨 نشر منشور جديد"],
-        ],
+        [["📨 نشر منشور جديد"]],
         resize_keyboard=True,
         is_persistent=True,
     )
 
 
-async def start_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def start_command(update, context):
     if not is_admin(update):
         await update.message.reply_text(
             "عذراً، هذا البوت مخصص للإدارة فقط."
@@ -294,21 +273,18 @@ async def start_command(
 
     await update.message.reply_text(
         "🌷 أهلاً بك في لوحة تحكم ريحانة المغرب الأوسط.\n\n"
-        "يمكنك إرسال منشور نصي أو صورة أو فيديو، "
-        "مع تعليق أو بدونه، ومعاينته قبل نشره في القناة.\n\n"
-        "اختر الزر بالأسفل للبدء:",
+        "يمكنك إرسال نص أو صورة أو فيديو.\n"
+        "ويمكنك إضافة رابط قابل للضغط أو تنسيق للنص باستخدام HTML.\n\n"
+        "سأعرض معاينة قبل النشر.",
         reply_markup=main_keyboard(),
     )
 
 
 # =========================
-# طلب منشور يدوي
+# بدء النشر اليدوي
 # =========================
 
-async def manual_publish_button(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def manual_publish_button(update, context):
     if not is_admin(update):
         return
 
@@ -316,24 +292,93 @@ async def manual_publish_button(
     context.user_data.pop("pending_post", None)
 
     await update.message.reply_text(
-        "✍️ أرسل الآن المحتوى الذي تريد نشره.\n\n"
-        "يمكنك إرسال:\n"
+        "✍️ أرسل المحتوى الذي تريد نشره.\n\n"
         "• نص فقط.\n"
         "• صورة مع تعليق أو بدونه.\n"
         "• فيديو مع تعليق أو بدونه.\n\n"
+        "يمكنك استخدام HTML للروابط والتنسيق.\n"
+        "مثال الرابط:\n"
+        '<a href="https://example.com">اسم الرابط</a>\n\n'
         "سأعرض عليك معاينة قبل النشر.",
         reply_markup=main_keyboard(),
     )
 
 
 # =========================
-# استقبال النص أو الصورة أو الفيديو
+# إرسال المحتوى مع الحفاظ على HTML
 # =========================
 
-async def receive_manual_post(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
+async def send_manual_content(
+    bot,
+    chat_id,
+    pending,
+    reply_markup=None,
 ):
+    content_type = pending["type"]
+
+    try:
+        if content_type == "photo":
+            return await bot.send_photo(
+                chat_id=chat_id,
+                photo=pending["file_id"],
+                caption=pending["caption"] or None,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+
+        if content_type == "video":
+            return await bot.send_video(
+                chat_id=chat_id,
+                video=pending["file_id"],
+                caption=pending["caption"] or None,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+
+        return await bot.send_message(
+            chat_id=chat_id,
+            text=pending["text"],
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=reply_markup,
+        )
+
+    except BadRequest:
+        # إذا كان HTML غير صالح، نرسل النص كنص عادي بدل فشل النشر
+        logger.warning("تعذر تفسير HTML، سيتم إرسال المحتوى كنص عادي")
+
+        if content_type == "photo":
+            return await bot.send_photo(
+                chat_id=chat_id,
+                photo=pending["file_id"],
+                caption=html.escape(pending["caption"]) or None,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+
+        if content_type == "video":
+            return await bot.send_video(
+                chat_id=chat_id,
+                video=pending["file_id"],
+                caption=html.escape(pending["caption"]) or None,
+                parse_mode=ParseMode.HTML,
+                reply_markup=reply_markup,
+            )
+
+        return await bot.send_message(
+            chat_id=chat_id,
+            text=html.escape(pending["text"]),
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+            reply_markup=reply_markup,
+        )
+
+
+# =========================
+# استقبال النص والصورة والفيديو
+# =========================
+
+async def receive_manual_post(update, context):
     if not is_admin(update):
         return
 
@@ -343,14 +388,12 @@ async def receive_manual_post(
     message = update.effective_message
     pending = None
 
-    # استقبال الصورة
     if message.photo:
         caption = message.caption or ""
 
         if len(caption) > 1024:
             await message.reply_text(
-                "⚠️ التعليق أطول من الحد المسموح للصورة في Telegram.\n"
-                "اختصر النص ثم أعد إرسال الصورة."
+                "⚠️ التعليق أطول من الحد المسموح للصورة."
             )
             return
 
@@ -360,14 +403,12 @@ async def receive_manual_post(
             "caption": caption,
         }
 
-    # استقبال الفيديو
     elif message.video:
         caption = message.caption or ""
 
         if len(caption) > 1024:
             await message.reply_text(
-                "⚠️ التعليق أطول من الحد المسموح للفيديو في Telegram.\n"
-                "اختصر النص ثم أعد إرسال الفيديو."
+                "⚠️ التعليق أطول من الحد المسموح للفيديو."
             )
             return
 
@@ -377,7 +418,6 @@ async def receive_manual_post(
             "caption": caption,
         }
 
-    # استقبال النص
     elif message.text:
         text = message.text.strip()
 
@@ -387,8 +427,7 @@ async def receive_manual_post(
 
         if len(text) > 4096:
             await message.reply_text(
-                "⚠️ النص أطول من الحد المسموح لرسالة Telegram. "
-                "يرجى تقسيمه أو اختصاره."
+                "⚠️ النص أطول من الحد المسموح لرسالة Telegram."
             )
             return
 
@@ -419,41 +458,19 @@ async def receive_manual_post(
         ]
     ])
 
-    # معاينة الصورة
-    if pending["type"] == "photo":
-        await context.bot.send_photo(
-            chat_id=ADMIN_ID,
-            photo=pending["file_id"],
-            caption=pending["caption"] or None,
-            reply_markup=confirm_keyboard,
-        )
-
-    # معاينة الفيديو
-    elif pending["type"] == "video":
-        await context.bot.send_video(
-            chat_id=ADMIN_ID,
-            video=pending["file_id"],
-            caption=pending["caption"] or None,
-            reply_markup=confirm_keyboard,
-        )
-
-    # معاينة النص
-    else:
-        await context.bot.send_message(
-            chat_id=ADMIN_ID,
-            text=pending["text"],
-            reply_markup=confirm_keyboard,
-        )
+    await send_manual_content(
+        context.bot,
+        ADMIN_ID,
+        pending,
+        reply_markup=confirm_keyboard,
+    )
 
 
 # =========================
 # تأكيد النشر اليدوي
 # =========================
 
-async def manual_post_callback(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def manual_post_callback(update, context):
     query = update.callback_query
 
     if not is_admin(update):
@@ -471,9 +488,7 @@ async def manual_post_callback(
         context.user_data.pop("pending_post", None)
         context.user_data.pop("awaiting_manual_post", None)
 
-        await query.edit_message_reply_markup(
-            reply_markup=None
-        )
+        await query.edit_message_reply_markup(reply_markup=None)
 
         await context.bot.send_message(
             chat_id=ADMIN_ID,
@@ -486,60 +501,38 @@ async def manual_post_callback(
         return
 
     if not pending:
-        await query.edit_message_reply_markup(
-            reply_markup=None
-        )
-
+        await query.edit_message_reply_markup(reply_markup=None)
         await context.bot.send_message(
             chat_id=ADMIN_ID,
-            text="⚠️ لا يوجد محتوى جاهز للنشر. أرسل محتوى جديداً.",
+            text="⚠️ لا يوجد محتوى جاهز للنشر.",
             reply_markup=main_keyboard(),
         )
         return
 
-    # منع النقر المكرر أثناء عملية الإرسال
     if context.user_data.get("publishing_manual_post"):
         return
 
     context.user_data["publishing_manual_post"] = True
 
     try:
-        # نشر الصورة
-        if pending["type"] == "photo":
-            published = await context.bot.send_photo(
-                chat_id=CHANNEL_ID,
-                photo=pending["file_id"],
-                caption=pending["caption"] or None,
-            )
+        published = await send_manual_content(
+            context.bot,
+            CHANNEL_ID,
+            pending,
+        )
 
-            saved_text = pending["caption"] or "[صورة منشورة]"
-
-        # نشر الفيديو
-        elif pending["type"] == "video":
-            published = await context.bot.send_video(
-                chat_id=CHANNEL_ID,
-                video=pending["file_id"],
-                caption=pending["caption"] or None,
-            )
-
-            saved_text = pending["caption"] or "[فيديو منشور]"
-
-        # نشر النص
-        else:
-            published = await context.bot.send_message(
-                chat_id=CHANNEL_ID,
-                text=pending["text"],
-            )
-
+        if pending["type"] == "text":
             saved_text = pending["text"]
+        elif pending["type"] == "photo":
+            saved_text = pending["caption"] or "[صورة منشورة]"
+        else:
+            saved_text = pending["caption"] or "[فيديو منشور]"
 
         save_post(saved_text, published.message_id)
 
         context.user_data.pop("pending_post", None)
 
-        await query.edit_message_reply_markup(
-            reply_markup=None
-        )
+        await query.edit_message_reply_markup(reply_markup=None)
 
         await context.bot.send_message(
             chat_id=ADMIN_ID,
@@ -550,10 +543,7 @@ async def manual_post_callback(
             reply_markup=main_keyboard(),
         )
 
-        logger.info(
-            "تم نشر محتوى يدوي بواسطة المدير: %s",
-            ADMIN_ID,
-        )
+        logger.info("تم النشر اليدوي بواسطة المدير %s", ADMIN_ID)
 
     except Exception as error:
         logger.exception("فشل النشر اليدوي")
@@ -563,7 +553,7 @@ async def manual_post_callback(
             text=(
                 "❌ تعذر نشر المحتوى.\n"
                 f"تفاصيل الخطأ: {str(error)[:700]}\n\n"
-                "لم يتم تأكيد نجاح النشر. تحقق من القناة قبل إعادة المحاولة."
+                "تحقق من القناة قبل إعادة المحاولة."
             ),
             reply_markup=main_keyboard(),
         )
@@ -576,10 +566,7 @@ async def manual_post_callback(
 # إلغاء العملية
 # =========================
 
-async def cancel_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def cancel_command(update, context):
     if not is_admin(update):
         return
 
@@ -594,41 +581,26 @@ async def cancel_command(
 
 
 # =========================
-# عند تشغيل البوت
+# بدء التشغيل
 # =========================
 
-async def on_startup(application: Application):
+async def on_startup(application):
     logger.info("بدأ تشغيل ريحانة المغرب الأوسط 3")
 
     try:
         bot_info = await application.bot.get_me()
-
-        logger.info(
-            "Telegram متصل بنجاح: @%s",
-            bot_info.username,
-        )
+        logger.info("Telegram متصل بنجاح: @%s", bot_info.username)
 
         channel = await application.bot.get_chat(CHANNEL_ID)
-
-        logger.info(
-            "القناة: %s",
-            channel.title or channel.id,
-        )
+        logger.info("القناة: %s", channel.title or channel.id)
 
     except Exception:
-        logger.exception(
-            "تعذر التحقق من القناة أو اتصال Telegram"
-        )
+        logger.exception("تعذر التحقق من القناة أو اتصال Telegram")
 
     logger.info(
-        "النشر التلقائي مضبوط بتوقيت الجزائر: "
-        "09:00، 13:00، 17:00، 21:00"
+        "النشر التلقائي: 09:00، 13:00، 17:00، 21:00 بتوقيت الجزائر"
     )
-
-    logger.info(
-        "النشر اليدوي متاح للمدير فقط: %s",
-        ADMIN_ID,
-    )
+    logger.info("المدير المسموح له بالنشر اليدوي: %s", ADMIN_ID)
 
 
 # =========================
@@ -649,16 +621,9 @@ def main():
         .build()
     )
 
-    # الأوامر
-    application.add_handler(
-        CommandHandler("start", start_command)
-    )
+    application.add_handler(CommandHandler("start", start_command))
+    application.add_handler(CommandHandler("cancel", cancel_command))
 
-    application.add_handler(
-        CommandHandler("cancel", cancel_command)
-    )
-
-    # زر بدء النشر اليدوي
     application.add_handler(
         MessageHandler(
             filters.ChatType.PRIVATE
@@ -667,7 +632,6 @@ def main():
         )
     )
 
-    # استقبال النصوص والصور والفيديوهات
     application.add_handler(
         MessageHandler(
             filters.ChatType.PRIVATE
@@ -677,7 +641,6 @@ def main():
         )
     )
 
-    # أزرار تأكيد النشر والإلغاء
     application.add_handler(
         CallbackQueryHandler(
             manual_post_callback,
@@ -685,7 +648,6 @@ def main():
         )
     )
 
-    # النشر التلقائي بتوقيت الجزائر
     scheduled_times = [
         time(hour=9, minute=0, tzinfo=TIMEZONE),
         time(hour=13, minute=0, tzinfo=TIMEZONE),
@@ -701,7 +663,6 @@ def main():
         )
 
     logger.info("البوت جاهز للعمل")
-
     application.run_polling()
 
 
