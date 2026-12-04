@@ -1,31 +1,32 @@
-
 import html
 import json
 import logging
 import os
 import random
 import re
+import sys
 from datetime import time
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from groq import Groq
 
 from telegram import (
-    Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
+    Update,
 )
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import (
     Application,
-    CommandHandler,
-    MessageHandler,
     CallbackQueryHandler,
+    CommandHandler,
     ContextTypes,
+    MessageHandler,
     filters,
 )
 
@@ -56,48 +57,89 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 POSTS_FILE = DATA_DIR / "posts.json"
 
+
+# =========================
+# حماية السجلات
+# =========================
+
+
+def redact_secrets(value: str) -> str:
+    redacted = value
+
+    for secret in (TELEGRAM_BOT_TOKEN, GROQ_API_KEY):
+        if secret:
+            redacted = redacted.replace(secret, "[محجوب]")
+
+    return redacted
+
+
+class SecretRedactionFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = redact_secrets(record.getMessage())
+        record.msg = message
+        record.args = ()
+        return True
+
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
+    stream=sys.stdout,
 )
+
+for handler in logging.getLogger().handlers:
+    handler.addFilter(SecretRedactionFilter())
+
+# تمنع ظهور روابط Telegram التي تحتوي على التوكن في Railway.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 
 if not GROQ_API_KEY:
     raise ValueError("GROQ_API_KEY غير موجود")
 
+if not TELEGRAM_BOT_TOKEN:
+    raise ValueError("TELEGRAM_BOT_TOKEN غير موجود")
+
+if not CHANNEL_ID:
+    raise ValueError("CHANNEL_ID غير موجود")
+
 groq_client = Groq(api_key=GROQ_API_KEY)
 
 
 # =========================
-# SYSTEM_PROMPT (كما هو)
+# تعليمات توليد المحتوى
 # =========================
 
 SYSTEM_PROMPT = """أنت كاتب محتوى عربي توعوي مسؤول لقناة تيليجرام اسمها قناة رَيْحَانَةُ المَغْرِبِ الأَوْسَطِ.
-اكتب منشورًا أصليًا كل مرة عن الصحة الزوجية، التواصل بين الزوجين، النظافة، أو التوعية الجنسية الطبية داخل الزواج.
-المحتوى للبالغين المتزوجين، تثقيفي ومحترم. يمكنك شرح أعضاء الجسم التناسلية بأسمائها الطبية مثل المهبل والذَّكر والفرج عند الحاجة التعليمية، من دون ابتذال أو وصف إباحي أو إثارة.
-لا تنسخ أي منشور معروف ولا تدّع تشخيصًا أو علاجًا. قدم نصائح عامة، ونبّه إلى مراجعة طبيب عند الألم المستمر أو الأعراض المقلقة.
-اكتب بلهجة عربية مغاربية خفيفة ومفهومة، قريبة من أسلوب المنشورات التوعوية في فيسبوك: جمل مباشرة، نبرة دافئة، وعبارات مثل «احفظي عندك» عند ملاءمتها، من دون مبالغة.
+اكتب منشورًا أصليًا عن الحياة الزوجية، التواصل بين الزوجين، المودة، النظافة، الصحة العامة، أو الوعي الأسري داخل الزواج.
+المحتوى للبالغين المتزوجين، تثقيفي ومحترم. ركّز على الحوار والاحترام والعناية الصحية العامة، وتجنب التفاصيل الحميمية الصريحة أو الوصف الجسدي التفصيلي.
+لا تنسخ أي منشور معروف ولا تدّع تشخيصًا أو علاجًا. قدم نصائح عامة، ونبّه إلى مراجعة طبيبة عند الألم المستمر أو الأعراض المقلقة.
+اكتب بلهجة عربية مغاربية جزائرية خفيفة ومفهومة، قريبة من أسلوب المنشورات التوعوية في فيسبوك: جمل مباشرة ونبرة دافئة، من دون مبالغة.
 اجعل النص بين 160 و280 كلمة، مقسمًا إلى فقرات قصيرة، مع عنوان جذاب في السطر الأول.
-لا تضف رابط القناة أو هاشتاغات أو مقدمة مثل «إليك منشورًا، ولاتضعي رموز أو نجوم على العناوين»."""
+لا تضف رابط القناة أو هاشتاغات أو مقدمة مثل «إليك منشورًا»، ولا تضع رموزًا أو نجومًا على العناوين."""
 
-
-# =========================
-# TOPICS (كما هي)
-# =========================
 
 TOPICS = (
     "التواصل والموافقة والحدود داخل الزواج",
-    "الألم أو الجفاف ومتى يلزم الطبيب",
+    "الألم أو الجفاف ومتى يلزم طلب المشورة الطبية",
     "القلق وتأثيره على العلاقة الزوجية",
     "النظافة والمنتجات الآمنة وتجنب الوصفات المجهولة",
     "الثقة بالجسد والابتعاد عن المقارنات",
     "التقارب العاطفي والتمهل بين الزوجين",
     "الخصوصية الرقمية وحماية الصور والمعلومات الحساسة",
     "اختلاف الرغبة وكيفية الحوار باحترام",
-    "وظيفة المهبل والفرج والعناية الصحية بهما",
-    "وظيفة الذَّكر والانتصاب ومتى يحتاج الأمر طبيبًا",
-    "الفرق بين الألم الطبيعي والعلامات التي تحتاج فحصًا",
+    "العناية الصحية الخاصة ومتى يلزم الطبيب",
+    "الصحة الزوجية والعلامات التي تحتاج فحصًا طبيًا",
+)
+
+
+FALLBACK_POSTS = (
+    "الحوار الهادئ يصنع فرقًا كبيرًا داخل البيت\n\nاختلاف الرأي بين الزوجين أمر طبيعي، لكن طريقة النقاش هي التي تحافظ على المودة. اختاري وقتًا مناسبًا للكلام، وابدئي بما تشعرين به بدل توجيه الاتهام. قولي: «أنا أشعر بالضغط وأحتاج إلى مساعدتك» بدل «أنت لا تهتم أبدًا».\n\nاستمعا لبعضكما حتى النهاية، ولا تحاولا حل كل الأمور في لحظة غضب. يمكن تأجيل النقاش قليلًا مع الاتفاق على العودة إليه بهدوء. الاحترام لا يعني أن نتفق في كل شيء، بل يعني أن نحافظ على كرامة الطرف الآخر حتى أثناء الاختلاف.\n\nوإذا تكررت الخلافات وأصبحت تؤثر في الحياة اليومية، فطلب مساعدة مختص أسري قرار مسؤول وليس عيبًا.",
+    "العناية اليومية تبدأ بعادات بسيطة\n\nالاهتمام بالنظافة الشخصية والملابس النظيفة والمنتجات المناسبة يساعد على الراحة والثقة بين الزوجين. لا تستخدمي وصفات مجهولة أو منتجات معطرة بقوة إذا سببت تهيجًا أو حكة، وتوقفي عن أي منتج يسبب لك انزعاجًا.\n\nالعناية الصحية لا تعني المبالغة في التنظيف، فاتباع التعليمات الموجودة على المنتج واستشارة الصيدلي أو الطبيب عند الشك أفضل من التجارب العشوائية.\n\nإذا ظهر ألم مستمر أو حكة متكررة أو تغير غير معتاد، فلا تؤجلي الاستشارة الطبية. التشخيص الصحيح يحميك من القلق ومن استعمال علاج غير مناسب.",
+    "المودة ليست كلمات فقط\n\nقد يحتاج الزوجان أحيانًا إلى لحظات هادئة بعيدًا عن الهاتف والضغوط. سؤال بسيط عن يوم الشريك، مساعدة في عمل المنزل، أو كلمة تقدير صادقة يمكن أن تعيد الدفء إلى العلاقة.\n\nلا تنتظري دائمًا مناسبة كبيرة للتعبير عن الاهتمام. التفاصيل الصغيرة المتكررة تبني شعورًا بالأمان، وتجعل الحديث عن الأمور الصعبة أسهل.\n\nالعلاقة الصحية تقوم على الاحترام والرضا المتبادل، وعلى أن يشعر كل طرف بأنه مسموع ومحترم. وإذا كان أحدكما متعبًا أو متوترًا، فالتفاهم والتمهل أفضل من الضغط أو اللوم.",
+    "احمي خصوصيتك الرقمية\n\nالصور والرسائل الخاصة بين الزوجين أمانة، ومن الأفضل عدم حفظها أو مشاركتها بطريقة قد تعرضها للضياع أو الوصول غير المصرح به. استخدما كلمات مرور قوية، وفعّلا التحقق الإضافي للحسابات، وتجنبا إرسال أي محتوى حساس عبر أجهزة أو حسابات مشتركة مع الآخرين.\n\nالثقة لا تعني إهمال الحماية. اتفقا على احترام خصوصية كل طرف، وعلى عدم تصوير أو مشاركة أي شيء دون موافقة واضحة.\n\nعند الشك في اختراق حساب أو ضياع هاتف، غيّرا كلمات المرور فورًا وراجعا إعدادات الأجهزة والحسابات.",
 )
 
 
@@ -105,20 +147,21 @@ TOPICS = (
 # حفظ المنشورات
 # =========================
 
-def load_posts():
+
+def load_posts() -> list[dict[str, Any]]:
     if not POSTS_FILE.exists():
         return []
 
     try:
-        with open(POSTS_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        with open(POSTS_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
             return data if isinstance(data, list) else []
     except Exception:
         logger.exception("تعذر قراءة ملف المنشورات")
         return []
 
 
-def save_post(text, message_id=None):
+def save_post(text: str, message_id: int | None = None) -> None:
     posts = load_posts()
     posts.append({
         "text": text,
@@ -126,8 +169,8 @@ def save_post(text, message_id=None):
     })
 
     try:
-        with open(POSTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(posts, f, ensure_ascii=False, indent=2)
+        with open(POSTS_FILE, "w", encoding="utf-8") as file:
+            json.dump(posts, file, ensure_ascii=False, indent=2)
     except Exception:
         logger.exception("تعذر حفظ المنشور")
 
@@ -136,13 +179,14 @@ def save_post(text, message_id=None):
 # فحص ردود Groq
 # =========================
 
-def is_invalid_ai_response(content):
+
+def is_invalid_ai_response(content: Any) -> bool:
     if not isinstance(content, str) or not content.strip():
         return True
 
     text = content.strip().lower()
 
-    refusal_phrases = [
+    refusal_phrases = (
         "i'm sorry",
         "i’m sorry",
         "i am sorry",
@@ -156,9 +200,18 @@ def is_invalid_ai_response(content):
         "sorry, but i",
         "عذراً، لا أستطيع",
         "عذرًا، لا أستطيع",
+        "آسف، لا يمكنني",
+        "آسف، لا أستطيع",
+        "عذرًا، لا يمكنني",
         "لا يمكنني مساعدتك",
         "لا أستطيع المساعدة",
-    ]
+        "لا يمكنني تلبية",
+        "لا أستطيع تلبية",
+        "لا يمكنني تقديم",
+        "لا أستطيع تقديم",
+        "لا أستطيع تنفيذ",
+        "غير قادر على المساعدة",
+    )
 
     if any(phrase in text for phrase in refusal_phrases):
         return True
@@ -173,7 +226,8 @@ def is_invalid_ai_response(content):
 # توليد المنشور اليومي
 # =========================
 
-def generate_post():
+
+def generate_post() -> str:
     topic = random.choice(TOPICS)
 
     user_prompt = (
@@ -182,7 +236,7 @@ def generate_post():
         "التزم بالتعليمات المحددة في النظام."
     )
 
-    errors = []
+    errors: list[str] = []
 
     for model in GROQ_MODELS:
         try:
@@ -207,30 +261,31 @@ def generate_post():
             logger.info("نجح توليد المنشور باستخدام %s", model)
             return content.strip()
 
-        except Exception as e:
-            errors.append(f"{model}: {e}")
+        except Exception as error:
+            errors.append(f"{model}: {redact_secrets(str(error))}")
             logger.exception("فشل النموذج %s", model)
 
-    raise RuntimeError(
-        "فشل توليد منشور صالح: " + " | ".join(errors)
+    logger.warning(
+        "لم يُنتج أي نموذج منشورًا صالحًا؛ سيتم استخدام منشور احتياطي. الأسباب: %s",
+        " | ".join(errors),
     )
+    return random.choice(FALLBACK_POSTS)
 
 
 # =========================
 # النشر التلقائي
 # =========================
 
-async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
+
+async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         logger.info("جاري توليد المنشور التلقائي...")
 
         post_text = generate_post()
-
         footer = (
             "\n\n"
             f"🌷 <a href=\"{CHANNEL_URL}\">{CHANNEL_NAME}</a>"
         )
-
         final_text = html.escape(post_text) + footer
 
         message = await context.bot.send_message(
@@ -251,12 +306,13 @@ async def publish_daily_post(context: ContextTypes.DEFAULT_TYPE):
 # لوحة التحكم
 # =========================
 
-def is_admin(update: Update):
+
+def is_admin(update: Update) -> bool:
     user = update.effective_user
     return user is not None and user.id == ADMIN_ID
 
 
-def main_keyboard():
+def main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [["📨 نشر منشور جديد"]],
         resize_keyboard=True,
@@ -264,11 +320,15 @@ def main_keyboard():
     )
 
 
-async def start_command(update, context):
-    if not is_admin(update):
-        await update.message.reply_text(
-            "عذراً، هذا البوت مخصص للإدارة فقط."
-        )
+async def start_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_admin(update) or update.message is None:
+        if update.message is not None:
+            await update.message.reply_text(
+                "عذراً، هذا البوت مخصص للإدارة فقط."
+            )
         return
 
     await update.message.reply_text(
@@ -284,8 +344,12 @@ async def start_command(update, context):
 # بدء النشر اليدوي
 # =========================
 
-async def manual_publish_button(update, context):
-    if not is_admin(update):
+
+async def manual_publish_button(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_admin(update) or update.message is None:
         return
 
     context.user_data["awaiting_manual_post"] = True
@@ -308,12 +372,13 @@ async def manual_publish_button(update, context):
 # إرسال المحتوى مع الحفاظ على HTML
 # =========================
 
+
 async def send_manual_content(
-    bot,
-    chat_id,
-    pending,
-    reply_markup=None,
-):
+    bot: Any,
+    chat_id: int | str,
+    pending: dict[str, Any],
+    reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = None,
+) -> Any:
     content_type = pending["type"]
 
     try:
@@ -344,7 +409,6 @@ async def send_manual_content(
         )
 
     except BadRequest:
-        # إذا كان HTML غير صالح، نرسل النص كنص عادي بدل فشل النشر
         logger.warning("تعذر تفسير HTML، سيتم إرسال المحتوى كنص عادي")
 
         if content_type == "photo":
@@ -378,15 +442,19 @@ async def send_manual_content(
 # استقبال النص والصورة والفيديو
 # =========================
 
-async def receive_manual_post(update, context):
+
+async def receive_manual_post(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
     if not is_admin(update):
         return
 
-    if not context.user_data.get("awaiting_manual_post"):
+    message = update.effective_message
+    if message is None or not context.user_data.get("awaiting_manual_post"):
         return
 
-    message = update.effective_message
-    pending = None
+    pending: dict[str, Any] | None = None
 
     if message.photo:
         caption = message.caption or ""
@@ -470,8 +538,14 @@ async def receive_manual_post(update, context):
 # تأكيد النشر اليدوي
 # =========================
 
-async def manual_post_callback(update, context):
+
+async def manual_post_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
     query = update.callback_query
+    if query is None:
+        return
 
     if not is_admin(update):
         await query.answer(
@@ -481,7 +555,6 @@ async def manual_post_callback(update, context):
         return
 
     await query.answer()
-
     pending = context.user_data.get("pending_post")
 
     if query.data == "cancel_manual_post":
@@ -529,7 +602,6 @@ async def manual_post_callback(update, context):
             saved_text = pending["caption"] or "[فيديو منشور]"
 
         save_post(saved_text, published.message_id)
-
         context.user_data.pop("pending_post", None)
 
         await query.edit_message_reply_markup(reply_markup=None)
@@ -552,7 +624,7 @@ async def manual_post_callback(update, context):
             chat_id=ADMIN_ID,
             text=(
                 "❌ تعذر نشر المحتوى.\n"
-                f"تفاصيل الخطأ: {str(error)[:700]}\n\n"
+                f"تفاصيل الخطأ: {redact_secrets(str(error))[:700]}\n\n"
                 "تحقق من القناة قبل إعادة المحاولة."
             ),
             reply_markup=main_keyboard(),
@@ -566,8 +638,12 @@ async def manual_post_callback(update, context):
 # إلغاء العملية
 # =========================
 
-async def cancel_command(update, context):
-    if not is_admin(update):
+
+async def cancel_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    if not is_admin(update) or update.message is None:
         return
 
     context.user_data.pop("pending_post", None)
@@ -584,7 +660,8 @@ async def cancel_command(update, context):
 # بدء التشغيل
 # =========================
 
-async def on_startup(application):
+
+async def on_startup(application: Application) -> None:
     logger.info("بدأ تشغيل ريحانة المغرب الأوسط 3")
 
     try:
@@ -607,13 +684,8 @@ async def on_startup(application):
 # تشغيل البوت
 # =========================
 
-def main():
-    if not TELEGRAM_BOT_TOKEN:
-        raise ValueError("TELEGRAM_BOT_TOKEN غير موجود")
 
-    if not CHANNEL_ID:
-        raise ValueError("CHANNEL_ID غير موجود")
-
+def main() -> None:
     application = (
         Application.builder()
         .token(TELEGRAM_BOT_TOKEN)
